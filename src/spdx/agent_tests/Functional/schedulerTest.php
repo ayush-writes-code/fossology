@@ -170,6 +170,118 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     $this->runAndTestReportRDF($uploadId);
   }
 
+  public static function spdxThreeJsonFormats(): array
+  {
+    return [
+      'JSON' => ['spdx3json'],
+      'JSON-LD' => ['spdx3jsonld'],
+    ];
+  }
+
+  /**
+   * @dataProvider spdxThreeJsonFormats
+   */
+  public function testSpdxThreeFileLicenseRelationships(string $format): void
+  {
+    $this->setUpTables();
+    // Both DTD files have a Nomos finding. Keep the License C clearing on
+    // test1.dtd and leave test2.dtd with scanner evidence only.
+    $this->dbManager->queryOnce(
+      "UPDATE license_ref SET rf_shortname = 'MIT', rf_spdx_id = 'MIT',
+        rf_fullname = 'MIT License' WHERE rf_pk = 272"
+    );
+    $this->dbManager->queryOnce("DELETE FROM license_file WHERE fl_pk NOT IN (8, 9)");
+    $this->dbManager->queryOnce("UPDATE license_file SET rf_fk = 272 WHERE fl_pk IN (8, 9)");
+    $this->dbManager->queryOnce(
+      "DELETE FROM clearing_decision_event WHERE clearing_decision_fk <> 10"
+    );
+    $this->dbManager->queryOnce("DELETE FROM clearing_decision WHERE clearing_decision_pk <> 10");
+    $this->setUpRepo();
+
+    try {
+      [$success, $output, $exitCode] = $this->runnerCli->run(
+        1, $this->userId, $this->groupId, 7, "--outputFormat=$format"
+      );
+      $this->assertTrue($success);
+      $this->assertSame(0, $exitCode, $output);
+      $row = $this->dbManager->getSingleRow(
+        'SELECT filepath FROM reportgen WHERE job_fk = $1 AND upload_fk = $2',
+        [7, 1],
+        __METHOD__
+      );
+      $this->assertNotEmpty($row, $output);
+      $this->assertFileExists($row['filepath']);
+      $report = json_decode(file_get_contents($row['filepath']), true, 512, JSON_THROW_ON_ERROR);
+      $this->assertSpdxThreeFileLicenseRelationships(
+        $format === 'spdx3jsonld' ? $report['@graph'] : $report
+      );
+    } finally {
+      if (isset($row['filepath']) && is_file($row['filepath'])) {
+        unlink($row['filepath']);
+      }
+      $this->rmRepo();
+    }
+  }
+
+  private function assertSpdxThreeFileLicenseRelationships(array $elements): void
+  {
+    $licenses = [
+      'http://spdx.org/licenses/MIT' => 'MIT',
+      'https://spdx.org/licenses/MIT' => 'MIT',
+    ];
+    $files = [];
+    foreach ($elements as $element) {
+      switch ($element['type']) {
+        case 'software_File':
+          $files[basename($element['name'])] = $element['spdxId'];
+          break;
+        case 'expandedlicensing_ListedLicense':
+          if (($element['name'] ?? null) === 'MIT License') {
+            $licenses[$element['spdxId']] = 'MIT';
+          }
+          break;
+        case 'expandedlicensing_CustomLicense':
+          if (($element['name'] ?? null) === 'License C') {
+            $licenses[$element['spdxId']] = 'License C';
+          }
+          break;
+        case 'expandedlicensing_IndividualLicensingInfo':
+          if (str_ends_with($element['spdxId'], '#NoAssertionLicense')) {
+            $licenses[$element['spdxId']] = 'NoAssertion';
+          }
+          break;
+      }
+    }
+
+    $this->assertArrayHasKey('test1.dtd', $files);
+    $this->assertArrayHasKey('test2.dtd', $files);
+    $relationships = [];
+    $relationshipIds = [];
+    foreach ($elements as $element) {
+      if ($element['type'] !== 'Relationship') {
+        continue;
+      }
+      $this->assertNotEmpty($element['spdxId']);
+      $relationshipIds[] = $element['spdxId'];
+      $type = $element['relationshipType'];
+      if (!in_array($type, ['hasDeclaredLicense', 'hasConcludedLicense'], true)) {
+        continue;
+      }
+      $this->assertNotEmpty($element['to']);
+      foreach ($element['to'] as $target) {
+        $this->assertArrayHasKey($target, $licenses, "$type must target license information");
+        $relationships[$element['from']][$type][] = $licenses[$target];
+      }
+    }
+
+    $this->assertSame(['MIT'], $relationships[$files['test1.dtd']]['hasDeclaredLicense'] ?? []);
+    $this->assertSame(['License C'], $relationships[$files['test1.dtd']]['hasConcludedLicense'] ?? []);
+    $this->assertSame(['MIT'], $relationships[$files['test2.dtd']]['hasDeclaredLicense'] ?? []);
+    $secondConclusion = $relationships[$files['test2.dtd']]['hasConcludedLicense'] ?? [];
+    $this->assertContains($secondConclusion, [[], ['NoAssertion']]);
+    $this->assertCount(count($relationshipIds), array_unique($relationshipIds), 'Relationship IDs must be unique');
+  }
+
   /**
    * @brief Run jobs from queue
    * @param int $uploadId
