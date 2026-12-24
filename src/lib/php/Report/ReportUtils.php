@@ -207,10 +207,12 @@ class ReportUtils
    * @param int $groupId
    * @param Agent $agentObj
    * @param SpdxLicenseInfo[] &$licensesInDocument
+   * @param bool $includeEmptyClearings Include files with a decision but no active clearing license
    * @return FileNode[] Mapping item->FileNode
    */
   public function getFilesWithLicensesFromClearings(
-    ItemTreeBounds $itemTreeBounds, $groupId, $agentObj, &$licensesInDocument)
+    ItemTreeBounds $itemTreeBounds, $groupId, $agentObj, &$licensesInDocument,
+    bool $includeEmptyClearings = false)
   {
     if ($this->licenseMap === null) {
       $this->licenseMap = new LicenseMap($this->dbManager, $groupId, LicenseMap::REPORT, true);
@@ -229,15 +231,19 @@ class ReportUtils
         continue;
       }
 
+      $fileId = $clearingDecision->getUploadTreeId();
+      if ($includeEmptyClearings && !isset($filesWithLicenses[$fileId])) {
+        $filesWithLicenses[$fileId] = new FileNode();
+      }
+
       foreach ($clearingDecision->getClearingEvents() as $clearingEvent) {
         $clearingLicense = $clearingEvent->getClearingLicense();
         if ($clearingLicense->isRemoved()) {
           continue;
         }
 
-        if (!array_key_exists($clearingDecision->getUploadTreeId(),
-          $filesWithLicenses)) {
-          $filesWithLicenses[$clearingDecision->getUploadTreeId()] = new FileNode();
+        if (!isset($filesWithLicenses[$fileId])) {
+          $filesWithLicenses[$fileId] = new FileNode();
         }
 
         /* ADD COMMENT */
