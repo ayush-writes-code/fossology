@@ -1,0 +1,81 @@
+{# SPDX-FileCopyrightText: © Fossology contributors
+   SPDX-License-Identifier: FSFAP
+#}
+{% macro customLicenseId(uri, key, licenseData) -%}
+  {%- if not licenseData.isListedLicense()
+    or licenseData.licenseObj.spdxId|trim is empty
+    or licenseData.licenseObj.shortName starts with 'LicenseRef-' -%}
+    {{- uri ~ '#SPDXRef-License-' ~ key -}}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro customLicenses(uri, creationInfo, licenseList) %}
+  {% for key, licenseData in licenseList %}
+    {% set id = _self.customLicenseId(uri, key, licenseData) ~ '' %}
+    {% if id is not empty %}
+      {% set license = licenseData.licenseObj %}
+      {% set element = {
+        type: 'expandedlicensing_CustomLicense',
+        spdxId: id,
+        creationInfo: creationInfo,
+        name: license.fullName,
+        simplelicensing_licenseText: license.text
+      } %}
+      {% if license.url is not empty %}
+        {% set element = element|merge({ expandedlicensing_seeAlso: [license.url] }) %}
+      {% endif %}
+      {{ element|json_encode|raw }},
+    {% endif %}
+  {% endfor %}
+{% endmacro %}
+
+{% macro fileRelationships(uri, fileId, fileSpdxId, creationInfo, fileData, licenseList) %}
+  {% set licenseKeys = {
+    hasDeclaredLicense: fileData.scanners,
+    hasConcludedLicense: fileData.isCleared() ? fileData.concludedLicenses : []
+  } %}
+  {% for relationshipType, keys in licenseKeys %}
+    {% set targets = [] %}
+    {% set dualLicense = false %}
+    {% for key in keys %}
+      {% set licenseData = licenseList[key] %}
+      {% set license = licenseData.licenseObj %}
+      {% set target = _self.customLicenseId(uri, key, licenseData) ~ '' %}
+      {% if target is empty %}
+        {% set target = 'http://spdx.org/licenses/' ~ license.spdxId|url_encode %}
+      {% endif %}
+      {% if target not in targets %}
+        {% set targets = targets|merge([target]) %}
+      {% endif %}
+      {% if license.shortName == 'Dual-license' %}
+        {% set dualLicense = true %}
+      {% endif %}
+    {% endfor %}
+    {% if relationshipType == 'hasConcludedLicense' and targets is empty %}
+      {% set individual = fileData.isCleared() ? 'NoneLicense' : 'NoAssertionLicense' %}
+      {% set targets = ['https://spdx.org/rdf/3.0.0/terms/ExpandedLicensing/' ~ individual] %}
+    {% endif %}
+    {% if relationshipType == 'hasConcludedLicense' and targets|length > 1 %}
+      {% set setId = uri ~ '#SPDXRef-ConcludedLicense-item' ~ fileId %}
+      {{ {
+        type: dualLicense and keys|length > 2
+          ? 'expandedlicensing_DisjunctiveLicenseSet'
+          : 'expandedlicensing_ConjunctiveLicenseSet',
+        spdxId: setId,
+        creationInfo: creationInfo,
+        expandedlicensing_member: targets
+      }|json_encode|raw }},
+      {% set targets = [setId] %}
+    {% endif %}
+    {% if targets is not empty %}
+      {{ {
+        type: 'Relationship',
+        spdxId: uri ~ '#SPDXRef-Relationship-item' ~ fileId ~ '-' ~ relationshipType,
+        from: fileSpdxId,
+        to: targets,
+        relationshipType: relationshipType,
+        creationInfo: creationInfo
+      }|json_encode|raw }},
+    {% endif %}
+  {% endfor %}
+{% endmacro %}

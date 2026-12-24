@@ -31,6 +31,10 @@ include_once(__DIR__.'/SchedulerTestRunnerCli.php');
  */
 class SchedulerTest extends \PHPUnit\Framework\TestCase
 {
+  private const CUSTOM_LICENSE_TEXT = "Custom License C\nSecond line with \"quotes\".";
+  private const NONE_LICENSE = 'https://spdx.org/rdf/3.0.0/terms/ExpandedLicensing/NoneLicense';
+  private const NO_ASSERTION_LICENSE = 'https://spdx.org/rdf/3.0.0/terms/ExpandedLicensing/NoAssertionLicense';
+
   public $agentDir;
   public $assertCountBefore;
 
@@ -184,8 +188,8 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
   public function testSpdxThreeFileLicenseRelationships(string $format): void
   {
     $this->setUpTables();
-    // Both DTD files have a Nomos finding. Keep the License C clearing on
-    // test1.dtd and leave test2.dtd with scanner evidence only.
+    // Keep the License C clearing on test1.dtd and leave test2.dtd with
+    // scanner evidence only. Condor-1.1 keeps its decision without any license.
     $this->dbManager->queryOnce(
       "UPDATE license_ref SET rf_shortname = 'MIT', rf_spdx_id = 'MIT',
         rf_fullname = 'MIT License' WHERE rf_pk = 272"
@@ -195,7 +199,12 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     $this->dbManager->queryOnce(
       "DELETE FROM clearing_decision_event WHERE clearing_decision_fk <> 10"
     );
-    $this->dbManager->queryOnce("DELETE FROM clearing_decision WHERE clearing_decision_pk <> 10");
+    $this->dbManager->queryOnce("DELETE FROM clearing_decision WHERE clearing_decision_pk NOT IN (10, 14)");
+    $this->dbManager->getSingleRow(
+      'UPDATE clearing_event SET reportinfo = $1 WHERE clearing_event_pk = 5 RETURNING clearing_event_pk',
+      [self::CUSTOM_LICENSE_TEXT],
+      __METHOD__ . '.customLicenseText'
+    );
     $this->setUpRepo();
 
     try {
@@ -228,6 +237,8 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     $licenses = [
       'http://spdx.org/licenses/MIT' => 'MIT',
       'https://spdx.org/licenses/MIT' => 'MIT',
+      self::NONE_LICENSE => self::NONE_LICENSE,
+      self::NO_ASSERTION_LICENSE => self::NO_ASSERTION_LICENSE,
     ];
     $files = [];
     foreach ($elements as $element) {
@@ -242,6 +253,7 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
           break;
         case 'expandedlicensing_CustomLicense':
           if (($element['name'] ?? null) === 'License C') {
+            $this->assertSame(self::CUSTOM_LICENSE_TEXT, $element['simplelicensing_licenseText']);
             $licenses[$element['spdxId']] = 'License C';
           }
           break;
@@ -255,6 +267,7 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
 
     $this->assertArrayHasKey('test1.dtd', $files);
     $this->assertArrayHasKey('test2.dtd', $files);
+    $this->assertArrayHasKey('condor-1.1', $files);
     $relationships = [];
     $relationshipIds = [];
     foreach ($elements as $element) {
@@ -278,7 +291,9 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
     $this->assertSame(['License C'], $relationships[$files['test1.dtd']]['hasConcludedLicense'] ?? []);
     $this->assertSame(['MIT'], $relationships[$files['test2.dtd']]['hasDeclaredLicense'] ?? []);
     $secondConclusion = $relationships[$files['test2.dtd']]['hasConcludedLicense'] ?? [];
-    $this->assertContains($secondConclusion, [[], ['NoAssertion']]);
+    $this->assertSame([self::NO_ASSERTION_LICENSE], $secondConclusion);
+    $this->assertSame([self::NONE_LICENSE], $relationships[$files['condor-1.1']]['hasConcludedLicense'] ?? []);
+    $this->assertSame([], $relationships[$files['condor-1.1']]['hasDeclaredLicense'] ?? []);
     $this->assertCount(count($relationshipIds), array_unique($relationshipIds), 'Relationship IDs must be unique');
   }
 
